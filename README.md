@@ -1,5 +1,12 @@
 # Dashmesh Properties AI — Autonomous Growth Suite & Production WhatsApp Receptionist
 
+<!-- portfolio-summary:start -->
+## Project overview
+**About:** AI-assisted automation and messaging platform with integrations that require owner-managed provider credentials.
+**Live site:** [Open project](https://google-auto-ai-work.vercel.app)
+**Note:** Backend service: https://google-auto-ai-work.onrender.com
+<!-- portfolio-summary:end -->
+
 Dashmesh Properties AI is an enterprise-grade, zero-dependency Node.js platform combining an **Autonomous Local SEO & Google Business Growth Suite** with an **Official Meta WhatsApp Business Cloud API Receptionist (Sia AI)**.
 
 ---
