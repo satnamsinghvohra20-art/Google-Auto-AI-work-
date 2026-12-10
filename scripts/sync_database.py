@@ -27,7 +27,7 @@ import sqlite3
 from datetime import datetime
 
 BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-DATA_DIR = os.path.join(BASE_DIR, "data")
+DATA_DIR = os.environ.get("DASHMESH_DATA_DIR") or os.path.join(BASE_DIR, "data")
 CSV_DIR = os.path.join(DATA_DIR, "csv")
 SQLITE_PATH = os.path.join(DATA_DIR, "dashmesh_database.sqlite")
 SQL_DUMP_PATH = os.path.join(DATA_DIR, "dashmesh_database.sql")
@@ -40,17 +40,12 @@ def load_json(filename, default=None):
     path = os.path.join(DATA_DIR, filename)
     if not os.path.exists(path):
         return default if default is not None else []
-    try:
-        with open(path, "r", encoding="utf-8") as f:
-            return json.load(f)
-    except Exception as e:
-        print(f"[Sync] Error reading {filename}: {e}")
-        return default if default is not None else []
+    with open(path, "r", encoding="utf-8-sig") as f:
+        data = json.load(f)
+    if not isinstance(data, list):
+        raise ValueError(f"{filename} must contain a JSON array")
+    return data
 
-def save_json(filename, data):
-    path = os.path.join(DATA_DIR, filename)
-    with open(path, "w", encoding="utf-8") as f:
-        json.dump(data, f, indent=2, ensure_ascii=False)
 
 def init_sqlite_tables(conn):
     c = conn.cursor()
@@ -145,7 +140,6 @@ def init_sqlite_tables(conn):
         )
     """)
     
-    conn.commit()
 
 def sync_agreements_to_sqlite(conn, agreements):
     c = conn.cursor()
@@ -176,39 +170,31 @@ def sync_agreements_to_sqlite(conn, agreements):
             agr.get("agreement_id") or agr.get("id"),
             agr.get("client_name") or agr.get("name") or "Valued Client",
             agr.get("phone", ""),
-            agr.get("role", "Tenant"),
-            agr.get("property_address", "Ambernath East"),
-            agr.get("monthly_rent", "₹10,000 / month"),
-            agr.get("deposit_amount", "₹40,000"),
-            agr.get("agreement_period", "11 Months"),
+            agr.get("role", ""),
+            agr.get("property_address", ""),
+            agr.get("monthly_rent", ""),
+            agr.get("deposit_amount", ""),
+            agr.get("agreement_period", ""),
             float(agr.get("cost_per_side", 1750.0)),
             float(agr.get("total_cost", 3500.0)),
-            agr.get("biometric_status", "Scheduled"),
-            agr.get("biometric_slot", "Doorstep Biometric Verified"),
-            agr.get("official_qr_pdf", "Registered_Govt_Agreement_QR.pdf"),
-            agr.get("status", "Active"),
-            agr.get("notes", "Govt registered with authentic biometric stamp duty."),
+            agr.get("biometric_status", ""),
+            agr.get("biometric_slot", ""),
+            agr.get("official_qr_pdf", ""),
+            agr.get("status", ""),
+            agr.get("notes", ""),
             agr.get("created_at", datetime.now().isoformat()),
             agr.get("updated_at", datetime.now().isoformat())
         ))
-    conn.commit()
 
 def sync_leads_to_sqlite(conn, leads):
     c = conn.cursor()
-    valid_phones = [lead.get("phone") for lead in leads if lead.get("phone")]
-    if valid_phones:
-        placeholders = ",".join(["?"] * len(valid_phones))
-        c.execute(f"DELETE FROM leads_crm WHERE phone NOT IN ({placeholders})", valid_phones)
-    else:
-        c.execute("DELETE FROM leads_crm")
-
     for lead in leads:
         phone = lead.get("phone") or ""
         if not phone:
             continue
         name = lead.get("name") or "Client Inquiry"
         status = lead.get("status") or "Active"
-        requirement = lead.get("requirement") or lead.get("service") or lead.get("service_type") or "Rent Agreement (₹1750/side)"
+        requirement = lead.get("requirement") or lead.get("service") or lead.get("service_type") or ""
         budget = lead.get("budget") or ""
         location = lead.get("location") or lead.get("preferred_area") or lead.get("area") or "Ambernath East"
         language = lead.get("language") or "Hindi / English"
@@ -233,7 +219,6 @@ def sync_leads_to_sqlite(conn, leads):
                 last_message=excluded.last_message,
                 last_updated=excluded.last_updated
         """, (phone, name, status, requirement, budget, location, language, last_intent, last_message, last_updated, created_at))
-    conn.commit()
 
 def sync_reviews_to_sqlite(conn, reviews):
     c = conn.cursor()
@@ -262,7 +247,6 @@ def sync_reviews_to_sqlite(conn, reviews):
                 status=excluded.status,
                 reply_text=excluded.reply_text
         """, (rev_id, author, rating, comment, sentiment, review_date, status, reply, created_at))
-    conn.commit()
 
 def sync_posts_to_sqlite(conn, posts):
     c = conn.cursor()
@@ -286,7 +270,6 @@ def sync_posts_to_sqlite(conn, posts):
                 scheduled_time=excluded.scheduled_time,
                 status=excluded.status
         """, (post_id, title, content, cta, sched, status, created_at))
-    conn.commit()
 
 def sync_projects_to_sqlite(conn, projects):
     c = conn.cursor()
@@ -331,7 +314,6 @@ def sync_projects_to_sqlite(conn, projects):
                 amenities=excluded.amenities,
                 highlights=excluded.highlights
         """, (pid, name, dev, region, sub_area, locality, configs, starting_price, price_range, rate_sq_ft, carpet_area, rera, status, possession, amenities, highlights))
-    conn.commit()
 
 def export_sql_dump(conn):
     with open(SQL_DUMP_PATH, "w", encoding="utf-8") as f:
@@ -443,7 +425,7 @@ def export_master_excel(conn):
         wb.save(EXCEL_PATH)
         print(f"[Sync] Master Excel generated: {EXCEL_PATH} ({os.path.getsize(EXCEL_PATH)} bytes)")
     except Exception as e:
-        print(f"[Sync] Error generating Excel via openpyxl: {e}")
+        raise RuntimeError("Could not generate the master Excel workbook") from e
 
 def run_sync():
     print("🔄 Starting Dashmesh SQL & Excel Master Data Sync")
@@ -453,44 +435,27 @@ def run_sync():
     agreements = load_json("rent_agreements.json", [])
     projects = load_json("projects.json", [])
     
-    if not agreements:
-        agreements = [
-            {
-                "agreement_id": "AGR-2026-DASH001",
-                "client_name": "Satnam Singh Vohra (Owner Desk)",
-                "phone": "+918421077613",
-                "role": "Property Owner",
-                "property_address": "Shop No. 24, New Floora, Pale Gaon, Ambernath East",
-                "monthly_rent": "₹10,000 / month",
-                "deposit_amount": "₹40,000",
-                "agreement_period": "11 Months",
-                "cost_per_side": 1750.0,
-                "total_cost": 3500.0,
-                "biometric_status": "Official Govt Registered",
-                "biometric_slot": "Doorstep Biometric Verified",
-                "official_qr_pdf": "Registered_Govt_Agreement_QR.pdf",
-                "status": "Completed & Delivered",
-                "notes": "Doorstep biometric done. 0.25% stamp duty & ₹1000 registration fee fully settled.",
-                "created_at": "2026-10-01T10:00:00.000Z",
-                "updated_at": "2026-10-03T12:00:00.000Z"
-            }
-        ]
-        save_json("rent_agreements.json", agreements)
-
     conn = sqlite3.connect(SQLITE_PATH)
-    init_sqlite_tables(conn)
-    sync_leads_to_sqlite(conn, leads)
-    sync_agreements_to_sqlite(conn, agreements)
-    sync_reviews_to_sqlite(conn, reviews)
-    sync_posts_to_sqlite(conn, posts)
-    sync_projects_to_sqlite(conn, projects)
-    
-    export_sql_dump(conn)
-    export_csv_files(conn)
-    export_master_excel(conn)
-    
-    conn.close()
-    print("✅ Master Sync Completed Successfully (including 238+ MMR Projects)!")
+    try:
+        with conn:
+            init_sqlite_tables(conn)
+            conn.execute("DELETE FROM leads_crm")
+            conn.execute("DELETE FROM rent_agreements")
+            conn.execute("DELETE FROM google_reviews")
+            conn.execute("DELETE FROM google_posts")
+            conn.execute("DELETE FROM mmr_projects")
+            sync_leads_to_sqlite(conn, leads)
+            sync_agreements_to_sqlite(conn, agreements)
+            sync_reviews_to_sqlite(conn, reviews)
+            sync_posts_to_sqlite(conn, posts)
+            sync_projects_to_sqlite(conn, projects)
+
+        export_sql_dump(conn)
+        export_csv_files(conn)
+        export_master_excel(conn)
+    finally:
+        conn.close()
+    print("✅ Master Sync Completed Successfully (SQLite, SQL, CSV, and Excel)!")
 
 if __name__ == "__main__":
     run_sync()

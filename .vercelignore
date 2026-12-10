@@ -12,3 +12,8 @@ analyze_node18.js
 /app.js
 .env.local
 .git/
+.env
+.env.*
+*credential*.json
+*token*.json
+service_account*.json

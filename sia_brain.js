@@ -643,13 +643,17 @@ async function processIncomingMessage(incomingPhone, incomingText, customerName 
     };
   }
 
-  if (meta.isOptIn || contact.opted_out) {
+  if (meta.isOptIn) {
     crmStore.setOptOut(cleanPhone, false);
     return {
       reply: `Welcome back to Dashmesh Properties! 💖 How can I help you today with properties or rent agreements?`,
       buttons: ['Verified Properties', 'Rent Agreement', 'Speak to Agent'],
       intent: 'OPT_IN'
     };
+  }
+
+  if (contact.opted_out) {
+    return { reply: null, buttons: [], intent: 'OPT_OUT_ACTIVE' };
   }
 
   // 3. Silent Bot Guard: If customer is in human_pending handoff state, mute AI replies

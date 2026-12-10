@@ -13,11 +13,11 @@ ENV NODE_ENV=production
 ENV PORT=10000
 
 # Install curl for healthchecks
-RUN apk add --no-cache curl python3 py3-pip
+RUN apk add --no-cache curl python3 py3-openpyxl
 
 # Copy package files (if any) and install dependencies
 COPY package*.json ./
-RUN if [ -f package.json ]; then npm install --omit=dev; fi
+RUN npm ci --omit=dev
 
 # Copy application source code
 COPY . .

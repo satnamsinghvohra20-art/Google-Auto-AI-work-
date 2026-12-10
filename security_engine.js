@@ -229,6 +229,7 @@ function validateStaticPath(pathname, baseDir) {
     '/robots.txt',
     '/sitemap.xml',
     '/favicon.ico',
+    '/favicon.png',
     '/apple-touch-icon.png',
     '/apple-touch-icon-precomposed.png',
     '/manifest.json',
@@ -426,6 +427,7 @@ module.exports = {
   validateStaticPath,
   parseSafeBody,
   verifyAdminAuth,
+  safeEqual,
   verifyMetaWebhookSignature,
   sanitizeInput,
   maskSecret

@@ -105,7 +105,7 @@ const MIME_TYPES = {
 };
 
 // Persistent File-Backed Storage (data/*.json)
-const DATA_DIR = path.join(BASE_DIR, 'data');
+const DATA_DIR = process.env.DASHMESH_DATA_DIR || path.join(BASE_DIR, 'data');
 if (!fs.existsSync(DATA_DIR)) {
   fs.mkdirSync(DATA_DIR, { recursive: true });
 }
@@ -165,7 +165,8 @@ function triggerMasterSync(immediate = false) {
         const pyCmd = process.platform === 'win32' ? 'python' : 'python3';
         const proc = spawn(pyCmd, [scriptPath], {
           cwd: __dirname,
-          stdio: ['ignore', 'ignore', 'ignore']
+          env: { ...process.env, DASHMESH_DATA_DIR: DATA_DIR },
+          stdio: ['ignore', 'ignore', 'inherit']
         });
 
         proc.on('error', (err) => {
@@ -174,7 +175,9 @@ function triggerMasterSync(immediate = false) {
 
         proc.on('close', (code) => {
           if (code === 0) {
-            console.log('[Storage] Master SQL & Excel database sync finished with code 0.');
+            console.log('[Storage] Master SQL & Excel database sync finished.');
+          } else {
+            console.warn('[Storage] Master export failed with exit code:', code);
           }
         });
       }
@@ -202,26 +205,27 @@ function sendJSON(res, status, data) {
     'Content-Type': 'application/json',
     'Access-Control-Allow-Origin': '*',
     'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
-    'Access-Control-Allow-Headers': 'Content-Type, Authorization'
+    'Access-Control-Allow-Headers': 'Content-Type, Authorization, X-Admin-Key'
   });
   res.end(JSON.stringify(data));
 }
 
 function saveJSONFile(filename, data) {
   const filePath = path.join(DATA_DIR, filename);
+  const temporaryPath = filePath + '.tmp';
   try {
-    fs.writeFileSync(filePath, JSON.stringify(data, null, 2), 'utf8');
-    triggerMasterSync();
-    if (typeof pingGoogleAndBing === 'function') pingGoogleAndBing();
-  } catch (err) {
-    console.error(`[Storage] Error writing ${filename}:`, err.message);
+    fs.writeFileSync(temporaryPath, JSON.stringify(data, null, 2), 'utf8');
+    fs.renameSync(temporaryPath, filePath);
+  } finally {
+    fs.rmSync(temporaryPath, { force: true });
   }
+  triggerMasterSync();
 }
 
 // Real Ground-Truth Data Stores
 let privateFeedbacks = loadJSONFile('feedback.json', []);
-const publishedPostLogs = loadJSONFile('posts.json', []);
-const googleReviews = loadJSONFile('reviews.json', []);
+let publishedPostLogs = loadJSONFile('posts.json', []);
+let googleReviews = loadJSONFile('reviews.json', []);
 let realEstateProjects = loadJSONFile('projects.json', []);
 
 // WhatsApp Auto-Pilot Configuration & Live Conversations Store
@@ -230,7 +234,7 @@ const whatsappConfig = {
   phoneNumberId: process.env.WHATSAPP_PHONE_NUMBER_ID || process.env.WHATSAPP_PHONE_ID || '',
   businessAccountId: process.env.WHATSAPP_BUSINESS_ACCOUNT_ID || '2124558472274062',
   accessToken: process.env.META_ACCESS_TOKEN || process.env.WHATSAPP_ACCESS_TOKEN || '',
-  verifyToken: process.env.VERIFY_TOKEN || process.env.WHATSAPP_VERIFY_TOKEN || '',
+  verifyToken: process.env.WHATSAPP_VERIFY_TOKEN || process.env.VERIFY_TOKEN || '',
   businessName: 'Dashmesh Properties',
   phone: process.env.WHATSAPP_NUMBER || '+91 92702 77281',
   kuldeepPhone: '+91 84120 70183',
@@ -245,6 +249,7 @@ const whatsappConfig = {
   autoFollowUpEnabled: true
 };
 
+crmStore.setStorageDir(process.env.CRM_DATA_DIR || DATA_DIR);
 let whatsappConversations = crmStore.loadConversations();
 const processedWhatsAppMessageIds = new Set();
 
@@ -1804,68 +1809,59 @@ const autoActions = [
   }
 ];
 
-function run24HourFollowUpCheck() {
+async function run24HourFollowUpCheck() {
   if (!whatsappConfig.enabled || !whatsappConfig.autoFollowUpEnabled) {
-    return '24h Follow-up Bot: Standing by (Auto follow-up enabled).';
+    return 'WhatsApp follow-up is disabled.';
   }
 
-  const now = Date.now();
   const ownerPhone = (process.env.OWNER_ALERT_PHONE || '918421077613').replace(/[^0-9]/g, '');
   const publicUrl = process.env.PUBLIC_URL || 'https://google-auto-ai-work.onrender.com';
 
-  let sentTo = null;
   for (const conv of whatsappConversations) {
-    const cleanPhone = (conv.phone || '').replace(/[^0-9]/g, '');
-    if (cleanPhone === ownerPhone) continue;
-    if (conv.followUpSent) continue;
+    const cleanPhone = whatsappService.normalizePhone(conv.phone);
+    if (!cleanPhone || cleanPhone === ownerPhone || conv.followUpSent || conv.opted_out || conv.human_pending) continue;
 
-    // Check if last activity was between 18 hours and 72 hours ago
-    const lastTime = new Date(conv.lastUpdated || 0).getTime();
-    const diffHours = (now - lastTime) / (3600 * 1000);
+    const lastMessage = conv.messages?.findLast(message => message.sender === 'client');
+    const lastInboundTimestamp = lastMessage?.timestamp;
+    const hoursSinceInbound = (Date.now() - new Date(lastInboundTimestamp).getTime()) / 3600000;
+    if (!(hoursSinceInbound >= 18 && whatsappService.isWithin24HourWindow(lastInboundTimestamp))) continue;
 
-    if (diffHours >= 18 && diffHours <= 72) {
+    await crmStore.acquireContactLock(cleanPhone);
+    try {
+      if (conv.followUpSent || conv.opted_out || conv.human_pending) continue;
+      const text = 'Main Sia, Dashmesh Properties se. Aapki property inquiry mein main aur kuch madad kar sakti hoon? ' + publicUrl + '/rate-card';
+      const delivery = await whatsappService.sendMetaWhatsAppMessage(cleanPhone, text, { lastInboundTimestamp });
+      if (!delivery.success) return 'WhatsApp did not confirm follow-up delivery.';
+
       conv.followUpSent = true;
-      sentTo = conv;
-
-      const followUpText = `Namaste ${conv.name && conv.name !== 'Client' ? conv.name + ' ji' : ''}! 🙏 Dashmesh Properties se Sukhjyot Singh.\n\nAapne hamare paas Pale Gaon / Ambernath property inquiry ki thi. Aaj ek fresh verified ready-possession flat option release hua hai with 90% SBI/HDFC home loan approval.\n\n🌐 Digital Catalog: ${publicUrl}/rate-card\n\nKya aapko iske actual photos & floor plan share karun ya weekend par site visit arrange karein?`;
-
-      if (whatsappConfig.accessToken && whatsappConfig.phoneNumberId) {
-        sendMetaWhatsAppMessage(cleanPhone, followUpText, whatsappConfig, {
-          buttons: ["📸 Send Photos", "📅 Book Visit", "📍 Office Map"]
-        });
-
-        // Notify Owner
-        sendMetaWhatsAppMessage(ownerPhone, `⏰ *24-Hour Follow-Up Dispatched!*\n\n👤 *Client:* ${conv.name || 'Client'}\n📞 *Phone:* +${cleanPhone}\n🤖 *Action:* Soft follow-up & catalog link sent automatically!`, whatsappConfig);
-      }
-
-      conv.messages.push({
-        id: 'msg_followup_' + Date.now(),
-        sender: 'bot',
-        text: followUpText,
-        intent: 'FOLLOWUP_DRIP',
-        timestamp: new Date().toISOString()
+      crmStore.recordOutboundMessage(cleanPhone, text, 'FOLLOWUP_DRIP', {
+        messageId: delivery.messageId,
+        deliveryStatus: 'sent'
       });
-      conv.lastUpdated = new Date().toISOString();
-      saveJSONFile('leads.json', whatsappConversations);
-      break;
+      return 'WhatsApp accepted a customer follow-up.';
+    } finally {
+      crmStore.releaseContactLock(cleanPhone);
     }
   }
 
-  if (sentTo) {
-    return `24h Follow-up Bot sent automated reminder to ${sentTo.name || 'Client'} (${sentTo.phone}).`;
-  }
-  return `24h Follow-up Queue scanned. All client leads are up to date!`;
+  return 'No customer follow-up is due within the WhatsApp service window.';
 }
 
 // Scheduled business actions require an explicit operator opt-in.
-if (enableBackgroundAutomations) setInterval(() => {
+if (enableBackgroundAutomations) setInterval(async () => {
   if (!autoPilotState.enabled) return;
 
   autoPilotState.totalCyclesExecuted++;
   const action = autoActions[autoPilotState.currentCycleIndex % autoActions.length];
   autoPilotState.currentCycleIndex++;
 
-  const msg = action.execute(autoPilotState.totalCyclesExecuted);
+  let msg;
+  try {
+    msg = await action.execute(autoPilotState.totalCyclesExecuted);
+  } catch (error) {
+    console.warn('[Auto-Pilot] Action failed:', error.message);
+    return;
+  }
   const event = {
     id: 'evt_' + Date.now(),
     timestamp: new Date().toISOString(),
@@ -1994,7 +1990,7 @@ async function runAutonomousAISelfChange() {
     aiTags = tpl.tags;
   }
 
-  // 3. Create and publish new post to feed
+  // Prepare a draft for operator review.
   const newPost = {
     id: "aipost_" + Date.now(),
     title: aiTitle,
@@ -2004,21 +2000,15 @@ async function runAutonomousAISelfChange() {
     actionUrl: "https://google-auto-ai-work.onrender.com/rate-card",
     tags: aiTags,
     scheduledDate: todayStr,
-    status: "Published (AI Autonomous)",
-    publishedAt: new Date().toISOString(),
-    channel: "Google Business Profile + Googlebot XML Sitemap + Local Index"
+    status: "Draft"
   };
 
-  publishedPostLogs.unshift(newPost);
-  if (publishedPostLogs.length > 50) publishedPostLogs.pop();
-  saveJSONFile("posts.json", publishedPostLogs);
-
-  // 4. Log change to dominance state
+  // Track draft generation in memory.
   const changeEntry = {
     id: "aichg_" + Date.now(),
     timestamp: new Date().toISOString(),
     action: "AI_AUTONOMOUS_SELF_CHANGE",
-    postPublished: aiTitle,
+    draftTitle: aiTitle,
     summary: aiSummary,
     geoVerified: "Pale Gaon, Ambernath (East) (19.1881295, 73.1682152)",
     directReviewsTracked: "Place ID ChIJDxFBTbyV5zsRcHylJmmARG8",
@@ -2036,26 +2026,10 @@ async function runAutonomousAISelfChange() {
   googleDominanceState.todayAIHeadline = aiTitle;
   googleDominanceState.todayAIAdvisory = aiSummary;
 
-  // 5. Add to Auto-Pilot Telemetry
-  autoPilotState.eventLogs.unshift({
-    id: "evt_ai_" + Date.now(),
-    timestamp: new Date().toISOString(),
-    type: "AI_AUTONOMOUS_MUTATION",
-    icon: "🤖",
-    message: `AI Auto-Executed Change: Generated "${aiTitle.slice(0, 40)}...", refreshed schema, pinged Googlebot & synced Master Excel.`,
-    status: "success"
-  });
-
-  // 6. Master sync to SQLite and Excel
-  triggerMasterSync();
-
-  // 7. Ping Googlebot and Bingbot
-  pingGoogleAndBing();
-
-  console.log(`[AI Autonomous Brain] Self-change complete! "${aiTitle}" published autonomously.`);
   return {
     status: "success",
-    message: "🤖 AI has autonomously executed today's self-changes, published fresh content, pinged Googlebot, and synced databases!",
+    message: "A post draft is ready for review.",
+    publishedLive: false,
     post: newPost,
     change: changeEntry,
     state: googleDominanceState
@@ -2067,7 +2041,7 @@ async function runDailyGoogleBooster(force = false) {
   if (!force && googleDominanceState.lastDailyBoostTimestamp && googleDominanceState.lastDailyBoostTimestamp.slice(0, 10) === todayStr) {
     return {
       status: "already_boosted_today",
-      message: "Today's Google #1 signals have already been published! Next automated run tomorrow at midnight.",
+      message: "Today's post draft has already been generated.",
       state: googleDominanceState
     };
   }
@@ -2079,7 +2053,7 @@ function _legacy_runDailyGoogleBooster_disabled(force = false) {
   if (!force && googleDominanceState.lastDailyBoostTimestamp && googleDominanceState.lastDailyBoostTimestamp.slice(0, 10) === todayStr) {
     return {
       status: "already_boosted_today",
-      message: "Today's Google #1 signals have already been published! Next automated run tomorrow at midnight.",
+      message: "Today's post draft has already been generated.",
       state: googleDominanceState
     };
   }
@@ -2836,7 +2810,12 @@ if (isStandalone && process.env.ENABLE_NGROK === 'true') {
 }
 
 const server = http.createServer((req, res) => {
-  const parsedUrl = new URL(req.url, `http://${req.headers.host}`);
+  let parsedUrl;
+  try {
+    parsedUrl = new URL(req.url, 'http://localhost');
+  } catch {
+    return sendJSON(res, 400, { success: false, error: 'Invalid request URL' });
+  }
   const pathname = parsedUrl.pathname;
 
   // 1. Military-Grade OWASP Security Headers & Hardened CORS
@@ -2879,7 +2858,75 @@ const server = http.createServer((req, res) => {
     }
   });
 
-  // --- AI Super-Intelligence Local Rank Surge & Telemetry ---
+  // 4. Admin API Authorization Guard for Sensitive Operations
+  const adminEndpoints = [
+    '/api/leads',
+    '/api/leads/update-status',
+    '/api/leads/delete',
+    '/api/leads/export-csv',
+    '/api/agreements',
+    '/api/whatsapp/conversations',
+    '/api/whatsapp/handoff-queue',
+    '/api/whatsapp/unresolved-queue',
+    '/api/whatsapp/resolve-handoff',
+    '/api/whatsapp/config',
+    '/api/whatsapp/status',
+    '/api/whatsapp/reply',
+    '/api/whatsapp/send',
+    '/api/whatsapp/simulate-incoming',
+    '/api/whatsapp/test-ping',
+    '/api/data/export',
+    '/api/data/import',
+    '/api/export/excel',
+    '/api/export/sql',
+    '/api/export/sqlite',
+    '/api/reviews/delete',
+    '/api/shield/delete',
+    '/api/shield/list',
+    '/api/google/upload-service-account',
+    '/api/google/save-credentials',
+    '/api/gbp/sync-now',
+    '/api/gbp/check-apis',
+    '/api/gbp/auto-optimize',
+    '/api/gbp/posts/generate',
+    '/api/posts/publish',
+    '/api/google/daily-boost',
+    '/api/ai/auto-execute',
+    '/api/ai/force-self-change',
+    '/api/ai/send-whatsapp-update',
+    '/api/mrea/execute-agent',
+    '/api/mrea/master-loop',
+    '/api/mrea/run-cycle',
+    '/api/mrea/audit-system',
+    '/api/mrea/dashboard',
+    '/api/ai/rank-surge',
+    '/api/ai/geo-checkin',
+    '/api/whatsapp/verify-token',
+    '/api/gbp/connect-google',
+    '/api/gbp/auto-review-reply',
+    '/api/social/omni-publish',
+    '/api/social/channels/save',
+    '/api/sync',
+    '/api/settings/webmaster-tags',
+    '/api/auto/cycle',
+    '/api/auto/toggle'
+  ];
+
+  if (adminEndpoints.includes(pathname) ||
+      (req.method === 'POST' && ['/api/projects', '/api/gbp/reviews'].includes(pathname))) {
+    const auth = security.verifyAdminAuth(req, parsedUrl);
+    if (!auth.authorized) {
+      res.writeHead(401, { 'Content-Type': 'application/json; charset=utf-8' });
+      res.end(JSON.stringify({
+        success: false,
+        error: 'Unauthorized',
+        message: 'Admin authorization key required for this operation.'
+      }));
+      return;
+    }
+  }
+
+
 
   // --- MREA (Millionaire Real Estate Agent) API Routes ---
   // --- MREA Super-Intelligence Multi-Agent Routes ---
@@ -3045,16 +3092,18 @@ const server = http.createServer((req, res) => {
   // --- Admin PIN Verification Endpoint ---
   if (pathname === '/api/auth/verify-pin' && req.method === 'POST') {
     if (!security.checkRateLimit(req, res, 'auth')) return;
+    res.setHeader('Cache-Control', 'no-store');
     let body = '';
     req.on('data', chunk => { body += chunk; });
     req.on('end', () => {
       let parsed = {};
       try { parsed = JSON.parse(body); } catch (e) { }
-      const pin = (parsed.pin || parsed.key || '').trim();
+      const candidate = parsed?.pin ?? parsed?.key;
+      const pin = typeof candidate === 'string' ? candidate.trim() : '';
       const adminSecret = process.env.ADMIN_SECRET_KEY || process.env.ADMIN_KEY || '';
       const validPins = adminSecret ? [adminSecret.trim()] : [];
 
-      if (validPins.includes(pin)) {
+      if (validPins.some(secret => secret && security.safeEqual(secret, pin))) {
         res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
         res.end(JSON.stringify({
           success: true,
@@ -3071,66 +3120,6 @@ const server = http.createServer((req, res) => {
       }
     });
     return;
-  }
-
-  // 4. Admin API Authorization Guard for Sensitive Operations
-  const adminEndpoints = [
-    '/api/leads',
-    '/api/leads/update-status',
-    '/api/leads/delete',
-    '/api/leads/export-csv',
-    '/api/agreements',
-    '/api/whatsapp/conversations',
-    '/api/whatsapp/handoff-queue',
-    '/api/whatsapp/unresolved-queue',
-    '/api/whatsapp/resolve-handoff',
-    '/api/whatsapp/config',
-    '/api/whatsapp/status',
-    '/api/whatsapp/reply',
-    '/api/whatsapp/send',
-    '/api/whatsapp/simulate-incoming',
-    '/api/whatsapp/test-ping',
-    '/api/data/export',
-    '/api/data/import',
-    '/api/export/excel',
-    '/api/export/sql',
-    '/api/export/sqlite',
-    '/api/reviews/delete',
-    '/api/shield/delete',
-    '/api/shield/list',
-    '/api/google/upload-service-account',
-    '/api/google/save-credentials',
-    '/api/gbp/sync-now',
-    '/api/gbp/check-apis',
-    '/api/gbp/auto-optimize',
-    '/api/gbp/posts/generate',
-    '/api/posts/publish',
-    '/api/google/daily-boost',
-    '/api/ai/auto-execute',
-    '/api/ai/force-self-change',
-    '/api/ai/send-whatsapp-update',
-    '/api/mrea/execute-agent',
-    '/api/mrea/master-loop',
-    '/api/mrea/run-cycle',
-    '/api/social/omni-publish',
-    '/api/social/channels/save',
-    '/api/sync',
-    '/api/settings/webmaster-tags',
-    '/api/auto/cycle',
-    '/api/auto/toggle'
-  ];
-
-  if (adminEndpoints.includes(pathname)) {
-    const auth = security.verifyAdminAuth(req, parsedUrl);
-    if (!auth.authorized) {
-      res.writeHead(401, { 'Content-Type': 'application/json; charset=utf-8' });
-      res.end(JSON.stringify({
-        success: false,
-        error: 'Unauthorized',
-        message: 'Admin authorization key required for this operation.'
-      }));
-      return;
-    }
   }
 
   // --- API Endpoints ---
@@ -3173,11 +3162,8 @@ const server = http.createServer((req, res) => {
         let restoredCount = 0;
 
         if (Array.isArray(imported.leads)) {
-          whatsappConversations = imported.leads;
-          // Real data protection: Do NOT save simulated test messages to real leads.json!
-          if (false) {
-            saveJSONFile('leads.json', whatsappConversations);
-          }
+          whatsappConversations = crmStore.replaceConversations(imported.leads);
+          triggerMasterSync();
           restoredCount += imported.leads.length;
         }
         if (Array.isArray(imported.reviews)) {
@@ -3273,7 +3259,7 @@ const server = http.createServer((req, res) => {
     let filtered = [...realEstateProjects];
 
     if (regionFilter && regionFilter !== 'All') {
-      filtered = filtered.filter(p => p.region.toLowerCase() === regionFilter.toLowerCase());
+      filtered = filtered.filter(p => String(p.region || '').toLowerCase() === regionFilter.toLowerCase());
     }
 
     if (areaFilter && areaFilter !== 'all') {
@@ -3315,33 +3301,37 @@ const server = http.createServer((req, res) => {
     req.on('end', () => {
       try {
         const p = JSON.parse(body || '{}');
-        if (!p.name || !p.locality) {
+        if (typeof p?.name !== 'string' || !p.name.trim() || typeof p.locality !== 'string' || !p.locality.trim()) {
           res.writeHead(400, { 'Content-Type': 'application/json' });
           res.end(JSON.stringify({ error: 'Project name and locality are required.' }));
           return;
         }
 
+        const text = value => typeof value === 'string' ? value.trim() : '';
+        const list = value => Array.isArray(value) ? value.map(text).filter(Boolean) : [];
         const newProject = {
-          id: p.id || 'proj_' + Date.now(),
-          name: p.name.trim(),
-          developer: (p.developer || 'Dashmesh Associated Developer').trim(),
-          region: p.region || 'Ambernath',
-          locality: p.locality.trim(),
-          startingPrice: p.startingPrice || '₹25 Lakhs',
-          priceRange: p.priceRange || '₹25L - ₹55L',
-          rateSqFt: p.rateSqFt || '₹4,500/sq.ft',
-          configurations: Array.isArray(p.configurations) ? p.configurations : ['1 BHK', '2 BHK'],
-          carpetArea: p.carpetArea || '450 - 750 sq.ft',
-          status: p.status || 'Ready to Move',
-          reraNumber: p.reraNumber || 'Applied / Verified',
-          contactPhone: p.contactPhone || '+91 84210 77613',
-          highlights: p.highlights || 'Verified builder property with bank loan approved',
-          amenities: Array.isArray(p.amenities) ? p.amenities : ['Clubhouse', 'Gymnasium', 'Security'],
+          id: text(p.id) || 'proj_' + Date.now(),
+          name: text(p.name),
+          developer: text(p.developer),
+          region: text(p.region),
+          locality: text(p.locality),
+          subArea: text(p.subArea),
+          startingPrice: text(p.startingPrice),
+          priceRange: text(p.priceRange),
+          rateSqFt: text(p.rateSqFt),
+          configurations: list(p.configurations),
+          carpetArea: text(p.carpetArea),
+          status: text(p.status),
+          reraNumber: text(p.reraNumber),
+          contactPhone: text(p.contactPhone),
+          highlights: text(p.highlights),
+          amenities: list(p.amenities),
           addedAt: new Date().toISOString()
         };
 
-        realEstateProjects.unshift(newProject);
-        saveJSONFile('projects.json', realEstateProjects);
+        const updatedProjects = [newProject, ...realEstateProjects];
+        saveJSONFile('projects.json', updatedProjects);
+        realEstateProjects = updatedProjects;
 
         res.writeHead(201, { 'Content-Type': 'application/json' });
         res.end(JSON.stringify({
@@ -3411,25 +3401,28 @@ const server = http.createServer((req, res) => {
     const action = autoActions[autoPilotState.currentCycleIndex % autoActions.length];
     autoPilotState.currentCycleIndex++;
 
-    const msg = action.execute(autoPilotState.totalCyclesExecuted);
-    const event = {
-      id: 'evt_' + Date.now(),
-      timestamp: new Date().toISOString(),
-      type: action.type,
-      icon: action.icon,
-      message: `[Manual Trigger] ${msg}`,
-      status: 'success'
-    };
+    Promise.resolve().then(() => action.execute(autoPilotState.totalCyclesExecuted)).then(msg => {
+      const event = {
+        id: 'evt_' + Date.now(),
+        timestamp: new Date().toISOString(),
+        type: action.type,
+        icon: action.icon,
+        message: `[Manual Trigger] ${msg}`,
+        status: 'success'
+      };
 
-    autoPilotState.eventLogs.unshift(event);
-    autoPilotState.lastRunTimestamp = event.timestamp;
+      autoPilotState.eventLogs.unshift(event);
+      autoPilotState.lastRunTimestamp = event.timestamp;
 
-    res.writeHead(200, { 'Content-Type': 'application/json' });
-    res.end(JSON.stringify({
-      success: true,
-      event,
-      totalCycles: autoPilotState.totalCyclesExecuted
-    }));
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({
+        success: true,
+        event,
+        totalCycles: autoPilotState.totalCyclesExecuted
+      }));
+    }).catch(error => {
+      sendJSON(res, 500, { success: false, error: error.message });
+    });
     return;
   }
 
@@ -3540,35 +3533,42 @@ const server = http.createServer((req, res) => {
     return;
   }
 
-  // 9. Background Post Auto-Publish API
+  // Publish explicitly supplied content through Google Business Profile.
   if (pathname === '/api/posts/publish' && req.method === 'POST') {
-    let body = '';
-    req.on('data', chunk => body += chunk);
-    req.on('end', () => {
+    security.parseSafeBody(req, res).then(async data => {
+      const title = typeof data?.title === 'string' ? data.title.trim() : '';
+      const content = data?.content ?? data?.snippet;
+      if (!title || typeof content !== 'string' || !content.trim()) {
+        return sendJSON(res, 400, { success: false, error: 'A post title and content are required.' });
+      }
+
+      const report = await omnichannel.omniPublish({ title, content, platforms: ['google'] });
+      const google = report.platformReports.google;
+      if (!google?.success) {
+        return sendJSON(res, 502, { success: false, error: google?.error || 'Google did not confirm publication.' });
+      }
+
+      const log = {
+        id: report.broadcastId,
+        day: data.day || 'Manual Post',
+        title,
+        snippet: content,
+        status: 'Published on Google Business Profile',
+        timestamp: new Date().toISOString(),
+        googlePostId: google.id
+      };
+      publishedPostLogs.unshift(log);
       try {
-        const data = JSON.parse(body || '{}');
-        const logEntry = {
-          id: 'post_log_' + Date.now(),
-          day: data.day || 'Scheduled Post',
-          title: data.title || 'Local Property Update',
-          snippet: data.snippet || '',
-          cta: data.cta || 'Call Now',
-          status: 'Published Live on Google Maps',
-          timestamp: new Date().toISOString(),
-          googlePostId: 'gbp_live_' + Math.floor(Math.random() * 89999 + 10000)
-        };
-        publishedPostLogs.unshift(logEntry);
         saveJSONFile('posts.json', publishedPostLogs);
-        res.writeHead(200, { 'Content-Type': 'application/json' });
-        res.end(JSON.stringify({
-          success: true,
-          message: 'Post successfully published to Google Business Profile!',
-          log: logEntry,
-          totalPublished: publishedPostLogs.length
-        }));
-      } catch (err) {
-        res.writeHead(400, { 'Content-Type': 'application/json' });
-        res.end(JSON.stringify({ error: 'Failed to publish post' }));
+      } catch {
+        return sendJSON(res, 200, {
+          success: true, log, message: 'Google confirmed publication, but local history could not be saved.'
+        });
+      }
+      return sendJSON(res, 200, { success: true, log, message: 'Post published to Google Business Profile.' });
+    }).catch(err => {
+      if (!res.headersSent && !res.destroyed) {
+        sendJSON(res, 500, { success: false, error: err.message });
       }
     });
     return;
@@ -3598,7 +3598,14 @@ const server = http.createServer((req, res) => {
           timestamp: new Date().toISOString(),
           platformReports: report.platformReports
         };
-        publishedPostLogs.unshift(primaryLog);
+        if (report.totalSuccess > 0) {
+          publishedPostLogs.unshift(primaryLog);
+          try {
+            saveJSONFile('posts.json', publishedPostLogs);
+          } catch {
+            report.message += ' The local publication history could not be saved.';
+          }
+        }
 
         res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
         res.end(JSON.stringify(report));
@@ -3683,12 +3690,12 @@ const server = http.createServer((req, res) => {
         if (updates.google?.accessToken) envUpdates.GOOGLE_ACCESS_TOKEN = updates.google.accessToken;
         if (updates.google?.accountId) envUpdates.GOOGLE_BUSINESS_ACCOUNT_ID = updates.google.accountId;
         if (updates.google?.locationId) envUpdates.GOOGLE_LOCATION_ID = updates.google.locationId;
-        if (Object.keys(envUpdates).length > 0) {
-          updateEnvFile(envUpdates);
+        if (Object.keys(envUpdates).length > 0 && !updateEnvFile(envUpdates)) {
+          return sendJSON(res, 500, { success: false, error: 'Could not persist social credentials.' });
         }
 
         res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
-        res.end(JSON.stringify({ success: true, message: 'Social connection settings updated and persisted successfully!', channels: status }));
+        res.end(JSON.stringify({ success: true, message: 'Social connection settings updated and persisted successfully!', channels: saved }));
       } catch (err) {
         res.writeHead(400, { 'Content-Type': 'application/json; charset=utf-8' });
         res.end(JSON.stringify({ success: false, error: err.message }));
@@ -3854,7 +3861,7 @@ const server = http.createServer((req, res) => {
           }
 
           const cleanPhone = evt.cleanPhone;
-          const isOwner = cleanPhone === ownerPhone || cleanPhone.endsWith('8421077613');
+          const isOwner = cleanPhone === ownerPhone;
           const name = isOwner ? 'Satnam Singh (Owner / Boss)' : evt.customerName;
 
           // Acquire per-contact processing lock to prevent concurrent race conditions (Rule 5)
@@ -3892,20 +3899,7 @@ const server = http.createServer((req, res) => {
               intent = ownerRes.intent;
 
               if (ownerRes.triggerAction === 'PUBLISH_POST') {
-                const postData = AIEngine.generateDynamicGooglePost();
-                publishedPostLogs.unshift({
-                  id: 'post_log_' + Date.now(),
-                  day: postData.day,
-                  title: postData.title,
-                  text: postData.text,
-                  category: postData.category,
-                  cta: postData.cta,
-                  link: postData.link,
-                  status: 'Published Live on Google Maps',
-                  timestamp: new Date().toISOString(),
-                  googlePostId: 'gbp_owner_' + Date.now()
-                });
-                saveJSONFile('posts.json', publishedPostLogs);
+                replyText = 'Please review and publish the post from the dashboard.';
               }
             } else {
               // Customer Conversation Brain Processing (Grounded + Verified)
@@ -4561,117 +4555,27 @@ Aap jab chahein koi bhi test message bhej sakte hain!`;
     return;
   }
 
-  // 17b. GBP Submit / Simulate Incoming Review & Trigger Instant AI Auto-Reply
+  // Draft a response from an operator-supplied review.
   if ((pathname === '/api/gbp/reviews' || pathname === '/api/gbp/auto-review-reply') && req.method === 'POST') {
-    let body = '';
-    req.on('data', chunk => body += chunk);
-    req.on('end', () => {
-      try {
-        const data = JSON.parse(body || '{}');
-        const customerName = data.customerName || 'Valued Client';
-        const rating = parseInt(data.rating, 10) || 5;
-        const reviewText = data.reviewText || 'Excellent property consultation in Ambernath East!';
-
-        const replies = AIEngine.generateReviewReplies(customerName, rating, reviewText, 'Dashmesh Properties', 'Real Estate Agency', 'Ambernath East');
-        const autoReply = replies[0].reply;
-
-        const newReview = {
-          id: 'rev_' + Date.now(),
-          customerName,
-          rating,
-          reviewText,
-          date: new Date().toISOString(),
-          reply: autoReply,
-          repliedAt: new Date().toISOString(),
-          status: 'Auto-Replied & Live on Google Maps'
-        };
-
-        googleReviews.unshift(newReview);
-        saveJSONFile('reviews.json', googleReviews);
-
-        // Notify Owner on WhatsApp
-        const ownerPhone = (process.env.OWNER_ALERT_PHONE || '918421077613').replace(/[^0-9]/g, '');
-        if (whatsappConfig.accessToken && whatsappConfig.phoneNumberId) {
-          const starsStr = '★'.repeat(Math.min(5, Math.max(1, rating))) + '☆'.repeat(Math.max(0, 5 - rating));
-          const alertMsg = `⭐ *New Google Review Received!*\n\n👤 *Client:* ${customerName}\n🌟 *Rating:* ${starsStr} (${rating}/5)\n💬 *Review:* "${reviewText}"\n\n🤖 *AI Auto-Reply Published:*\n"${autoReply}"\n\n✅ *Status:* 100% Live on Google Maps & Local SEO Boosted!`;
-          sendMetaWhatsAppMessage(ownerPhone, alertMsg, whatsappConfig);
-        }
-
-        // Add to Autopilot Event Log
-        if (typeof autoPilotState !== 'undefined' && autoPilotState.eventLogs) {
-          autoPilotState.eventLogs.unshift({
-            id: 'evt_' + Date.now(),
-            timestamp: new Date().toISOString(),
-            type: 'REVIEWS',
-            icon: '⭐',
-            message: `AI Auto-Replied to ${rating}★ Google review from ${customerName}. SEO keywords injected for Ambernath East!`,
-            status: 'success'
-          });
-        }
-
-        res.writeHead(200, { 'Content-Type': 'application/json' });
-        res.end(JSON.stringify({
-          success: true,
-          review: newReview,
-          autoReply,
-          replies,
-          publishedLive: true
-        }));
-      } catch (e) {
-        res.writeHead(400, { 'Content-Type': 'application/json' });
-        res.end(JSON.stringify({ error: 'Failed to process review' }));
+    security.parseSafeBody(req, res).then(data => {
+      const customerName = typeof data?.customerName === 'string' ? data.customerName.trim() : '';
+      const reviewText = typeof data?.reviewText === 'string' ? data.reviewText.trim() : '';
+      const rating = Number(data?.rating);
+      if (!customerName || !reviewText || !Number.isInteger(rating) || rating < 1 || rating > 5) {
+        return sendJSON(res, 400, { success: false, error: 'Enter the review author, text, and a rating from 1 to 5.' });
+      }
+      const replies = AIEngine.generateReviewReplies(customerName, rating, reviewText, 'Dashmesh Properties', 'Real Estate Agency', 'Ambernath East');
+      return sendJSON(res, 200, { success: true, autoReply: replies[0].reply, replies, publishedLive: false });
+    }).catch(err => {
+      if (!res.headersSent && !res.destroyed) {
+        sendJSON(res, 500, { success: false, error: err.message });
       }
     });
     return;
   }
 
-  // 17c. GBP Dynamic Google Posts Generator API
   if (pathname === '/api/gbp/posts/generate' && req.method === 'POST') {
-    let body = '';
-    req.on('data', chunk => body += chunk);
-    req.on('end', () => {
-      try {
-        const postData = AIEngine.generateDynamicGooglePost();
-        const postId = 'gbp_live_' + (Math.floor(Math.random() * 89999) + 10000);
-        const newPost = {
-          id: 'post_log_' + Date.now(),
-          day: postData.day,
-          title: postData.title,
-          text: postData.text,
-          category: postData.category,
-          cta: postData.cta,
-          link: postData.link,
-          status: 'Published Live on Google Maps',
-          timestamp: new Date().toISOString(),
-          googlePostId: postId
-        };
-
-        publishedPostLogs.unshift(newPost);
-        saveJSONFile('posts.json', publishedPostLogs);
-
-        if (typeof autoPilotState !== 'undefined' && autoPilotState.eventLogs) {
-          autoPilotState.eventLogs.unshift({
-            id: 'evt_' + Date.now(),
-            timestamp: new Date().toISOString(),
-            type: 'POSTS',
-            icon: '🚀',
-            message: `AI generated and published Google Update: "${newPost.title}"`,
-            status: 'success'
-          });
-        }
-
-        res.writeHead(200, { 'Content-Type': 'application/json' });
-        res.end(JSON.stringify({
-          success: true,
-          post: newPost,
-          totalPublished: publishedPostLogs.length
-        }));
-      } catch (e) {
-        res.writeHead(500, { 'Content-Type': 'application/json' });
-        res.end(JSON.stringify({ error: 'Failed to generate post' }));
-      }
-    });
-    return;
+    return sendJSON(res, 200, { success: true, post: AIEngine.generateDynamicGooglePost(), publishedLive: false });
   }
 
   // 17d. GBP Profile Auto-Optimizer API (Algorithmic Top Rank Engine)
@@ -5028,93 +4932,6 @@ Aap jab chahein koi bhi test message bhej sakte hain!`;
     return;
   }
 
-  // 21. MMR Mega Real Estate Projects Directory API (GET)
-  if (pathname === '/api/projects' && req.method === 'GET') {
-    const regionParam = parsedUrl.searchParams.get('region');
-    const searchParam = (parsedUrl.searchParams.get('search') || '').toLowerCase().trim();
-    const bhkParam = parsedUrl.searchParams.get('bhk');
-
-    let filtered = [...realEstateProjects];
-
-    if (regionParam && regionParam !== 'All') {
-      filtered = filtered.filter(p => (p.region || '').toLowerCase() === regionParam.toLowerCase());
-    }
-
-    if (bhkParam && bhkParam !== 'All') {
-      filtered = filtered.filter(p => (p.configurations || []).some(c => c.toLowerCase().includes(bhkParam.toLowerCase())));
-    }
-
-    if (searchParam) {
-      filtered = filtered.filter(p =>
-        (p.name && p.name.toLowerCase().includes(searchParam)) ||
-        (p.developer && p.developer.toLowerCase().includes(searchParam)) ||
-        (p.locality && p.locality.toLowerCase().includes(searchParam)) ||
-        (p.region && p.region.toLowerCase().includes(searchParam))
-      );
-    }
-
-    const availableRegions = [...new Set(realEstateProjects.map(p => p.region).filter(Boolean))];
-
-    res.writeHead(200, { 'Content-Type': 'application/json' });
-    res.end(JSON.stringify({
-      success: true,
-      total: filtered.length,
-      allTotal: realEstateProjects.length,
-      regions: availableRegions,
-      projects: filtered
-    }));
-    return;
-  }
-
-  // 21b. MMR Mega Projects: Add New Project Listing (POST)
-  if (pathname === '/api/projects' && req.method === 'POST') {
-    let body = '';
-    req.on('data', chunk => body += chunk);
-    req.on('end', () => {
-      try {
-        const data = JSON.parse(body || '{}');
-        if (!data.name || !data.locality) {
-          res.writeHead(400, { 'Content-Type': 'application/json' });
-          res.end(JSON.stringify({ error: 'Project name and locality are required' }));
-          return;
-        }
-
-        const newProject = {
-          id: 'proj_custom_' + Date.now(),
-          name: data.name.trim(),
-          developer: data.developer ? data.developer.trim() : 'Verified Builder',
-          region: data.region ? data.region.trim() : 'Ambernath',
-          locality: data.locality.trim(),
-          configurations: Array.isArray(data.configurations) ? data.configurations : [data.configurations || '1 BHK', '2 BHK'],
-          startingPrice: data.startingPrice ? data.startingPrice.trim() : 'Price on Request',
-          priceRange: data.priceRange ? data.priceRange.trim() : (data.startingPrice || ''),
-          ratePerSqFt: data.ratePerSqFt ? data.ratePerSqFt.trim() : '',
-          carpetArea: data.carpetArea ? data.carpetArea.trim() : '450 - 850 sq.ft',
-          status: data.status ? data.status.trim() : 'Under Construction',
-          reraNumber: data.reraNumber ? data.reraNumber.trim() : 'MahaRERA Registered',
-          amenities: Array.isArray(data.amenities) ? data.amenities : (data.amenities || 'Lift, Security, Power Backup, Water Supply').split(',').map(s => s.trim()),
-          highlights: data.highlights ? data.highlights.trim() : 'Verified clear title property with bank loan assistance.',
-          contactPhone: data.contactPhone ? data.contactPhone.trim() : '+91 84210 77613'
-        };
-
-        realEstateProjects.unshift(newProject);
-        saveJSONFile('projects.json', realEstateProjects);
-
-        res.writeHead(200, { 'Content-Type': 'application/json' });
-        res.end(JSON.stringify({ success: true, message: 'Project added to MMR directory successfully', project: newProject }));
-      } catch (err) {
-        res.writeHead(400, { 'Content-Type': 'application/json' });
-        res.end(JSON.stringify({ error: 'Failed to add project: ' + err.message }));
-      }
-    });
-    return;
-  }
-
-
-
-  // =========================================================================
-  // DEDICATED HYPER-LOCAL GOOGLE TOP RANK LANDING PAGES
-  // =========================================================================
   if (pathname === '/rent-agreement-ambernath' && req.method === 'GET') {
     try {
       res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
@@ -5576,7 +5393,16 @@ Aap jab chahein koi bhi test message bhej sakte hain!`;
     return;
   }
 
-  // Direct 100% Google Maps Review Redirect
+  if (pathname === '/api' || pathname.startsWith('/api/')) {
+    return sendJSON(res, 404, { success: false, error: 'API route not found' });
+  }
+
+  if (req.method !== 'GET' && req.method !== 'HEAD') {
+    res.setHeader('Allow', 'GET, HEAD, OPTIONS');
+    return sendJSON(res, 405, { success: false, error: 'Method not allowed' });
+  }
+
+  // Google Maps review redirect
   if (pathname === '/shield' || pathname === '/shield.html') {
     res.writeHead(302, { 'Location': 'https://search.google.com/local/writereview?placeid=ChIJDxFBTbyV5zsRcHylJmmARG8' });
     return res.end();
@@ -5597,6 +5423,9 @@ Aap jab chahein koi bhi test message bhej sakte hain!`;
   const filePath = staticCheck.safePath;
   fs.stat(filePath, (err, stats) => {
     if (err || !stats.isFile()) {
+      if (!staticCheck.isSpaFallback) {
+        return sendJSON(res, 404, { success: false, error: 'File not found' });
+      }
       // Safe SPA fallback to index.html
       const fallbackPath = path.join(BASE_DIR, 'index.html');
       fs.readFile(fallbackPath, (readErr, content) => {
@@ -5649,7 +5478,7 @@ if (require.main === module) {
     console.log(`🚀 Sia AI Booster & 24/7 Autonomous Suite Running!`);
     console.log(`👉 Local Dashboard: http://localhost:${PORT}`);
     console.log(`📱 Mobile Shield on LAN: http://${localIp}:${PORT}/shield.html`);
-    console.log(`🤖 Auto-Pilot Daemon: ACTIVE (Ticking Every 6s)`);
+    console.log("Background automations: " + (enableBackgroundAutomations ? "enabled" : "disabled"));
     console.log(`=======================================================`);
   });
 }

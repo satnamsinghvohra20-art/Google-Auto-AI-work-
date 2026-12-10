@@ -52,7 +52,7 @@ if (fs.existsSync(envPath)) {
 }
 
 // ── Config ───────────────────────────────────────────────────────────────────
-const DATA_DIR   = path.join(__dirname, 'data');
+const DATA_DIR   = process.env.DASHMESH_DATA_DIR || path.join(__dirname, 'data');
 const LOG_FILE   = path.join(DATA_DIR, 'loop_activity.log');
 const LOCK_FILE  = path.join(DATA_DIR, 'loop.lock');
 const PORT       = parseInt(process.env.PORT || '3000', 10);
@@ -152,11 +152,17 @@ function getISTHour() {
 // ── Task 1: Health Check ─────────────────────────────────────────────────────
 async function healthCheck() {
   return new Promise((resolve) => {
-    const url = `http://localhost:${PORT}/api/status`;
+    const url = `http://localhost:${PORT}/api/health`;
     const req = http.get(url, { timeout: 8000 }, (res) => {
-      consecutiveHealthFails = 0;
-      log(`[Health] ✅ Server OK — HTTP ${res.statusCode} on port ${PORT}`);
-      resolve(true);
+      res.resume();
+      const healthy = res.statusCode === 200;
+      if (healthy) {
+        consecutiveHealthFails = 0;
+      } else {
+        consecutiveHealthFails++;
+      }
+      log('[Health] HTTP ' + res.statusCode + ' on port ' + PORT);
+      resolve(healthy);
     });
     req.on('error', (err) => {
       consecutiveHealthFails++;
@@ -168,9 +174,6 @@ async function healthCheck() {
     });
     req.on('timeout', () => {
       req.destroy();
-      consecutiveHealthFails++;
-      log(`[Health] ⚠️  Health check timeout (fail #${consecutiveHealthFails})`);
-      resolve(false);
     });
   });
 }

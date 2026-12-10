@@ -315,6 +315,10 @@ test('Rule 7.15: Customer opt-out halts outreach and human handoff mutes bot rep
   const contact = crm.getOrCreateContact(phone);
   assert.equal(contact.opted_out, true);
 
+  const unsolicited = await sia.processIncomingMessage(phone, 'Are you there?', 'User');
+  assert.equal(unsolicited.reply, null);
+  assert.equal(crm.getOrCreateContact(phone).opted_out, true);
+
   // Resume with START
   await sia.processIncomingMessage(phone, 'START', 'User', { isOptIn: true });
   const resumedContact = crm.getOrCreateContact(phone);

@@ -24,26 +24,6 @@ async function sendWhatsAppTestPing() {
  * Clean, Commercial-Grade Controller (100% Unlocked, Zero Paywalls)
  */
 
-// Security Fetch Interceptor: Attach Admin Security Key to authorized internal calls
-(function setupSecurityInterceptors() {
-  if (window._securityInterceptorActive) return;
-  window._securityInterceptorActive = true;
-  const originalFetch = window.fetch;
-  window.fetch = function(url, options = {}) {
-    options = options || {};
-    options.headers = options.headers || {};
-    const adminKey = localStorage.getItem('dashmesh_admin_key') || '';
-    if (typeof options.headers.set === 'function') {
-      options.headers.set('X-Admin-Key', adminKey);
-    } else if (Array.isArray(options.headers)) {
-      options.headers.push(['X-Admin-Key', adminKey]);
-    } else {
-      options.headers['X-Admin-Key'] = adminKey;
-    }
-    return originalFetch.call(this, url, options);
-  };
-})();
-
 const appState = {
   activeTab: "tab-profile",
   placeId: "ChIJDxFBTbyV5zsRcHylJmmARG8",
@@ -1000,19 +980,8 @@ function syncAutoPilotStatus() {
 }
 
 function triggerAutoPostPublish() {
-  fetch("/api/posts/publish", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({
-      day: "Scheduled Weekly Post",
-      title: "Commercial Retail Shops on Rent in Ambernath Station Road",
-      snippet: "High footfall commercial properties with verified title deeds."
-    })
-  })
-    .then(res => res.json())
-    .then(data => {
-      showToast("✓ Google Update auto-published to Google Business Profile!");
-    });
+  showToast('Choose a post from the weekly calendar and confirm its content to publish.');
+  renderWeeklyPosts();
 }
 
 function loadGoogleReviews() {
@@ -1102,7 +1071,7 @@ async function checkGoogleCloudApiStatus() {
 }
 
 async function publishSpecificPost(day, title, snippet) {
-  showToast(`🚀 Auto-publishing "${title.substring(0, 30)}..." to Google...`);
+  if (!confirm(['Publish this post to Google Business Profile?', title, snippet].join('\n\n'))) return;
   try {
     const res = await fetch("/api/posts/publish", {
       method: "POST",
@@ -1111,7 +1080,7 @@ async function publishSpecificPost(day, title, snippet) {
     });
     const data = await res.json();
     if (data && data.success) {
-      showToast(`✓ "${title.substring(0, 25)}..." Published Live on Google Maps & Posts feed!`);
+      showToast(data.message);
       renderWeeklyPosts();
     } else {
       showToast(data.error || "Failed to publish post.");
@@ -1242,58 +1211,47 @@ async function deleteGoogleReview(id) {
   }
 }
 
-function submitNewReviewFromUI() {
-  const nameInput = document.getElementById("new-review-name");
-  const ratingInput = document.getElementById("new-review-rating");
-  const textInput = document.getElementById("new-review-text");
+async function submitNewReviewFromUI() {
+  const customerName = document.getElementById('new-review-name').value.trim();
+  const rating = Number(document.getElementById('new-review-rating').value);
+  const reviewText = document.getElementById('new-review-text').value.trim();
+  const draft = document.getElementById('review-reply-draft');
+  draft.textContent = '';
 
-  const customerName = nameInput ? nameInput.value.trim() : "Valued Client";
-  const rating = ratingInput ? parseInt(ratingInput.value, 10) : 5;
-  const reviewText = textInput ? textInput.value.trim() : "";
-
-  if (!reviewText) {
-    showToast("Please enter a review message!");
+  if (!customerName || !reviewText) {
+    showToast('Enter the review author and text.');
     return;
   }
 
-  showToast("Processing review with AI Auto-Responder...");
-
-  fetch("/api/gbp/reviews", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ customerName, rating, reviewText })
-  })
-    .then(res => res.json())
-    .then(data => {
-      if (data && data.success) {
-        showToast("✓ AI Auto-Reply generated, posted to Google Maps & WhatsApp alert sent!");
-        if (textInput) textInput.value = "";
-        loadGoogleReviews();
-      } else {
-        showToast("Failed to process review.");
-      }
-    })
-    .catch(() => {
-      showToast("Server error processing review.");
+  try {
+    const res = await fetch('/api/gbp/reviews', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ customerName, rating, reviewText })
     });
+    const data = await res.json();
+    if (!res.ok) {
+      showToast(data.error || 'Could not generate a reply.');
+      return;
+    }
+    draft.textContent = data.autoReply;
+  } catch (error) {
+    showToast('Could not generate a reply: ' + error.message);
+  }
 }
 
-function generateFreshAIPost() {
-  showToast("Generating dynamic property post with AI...");
-  fetch("/api/gbp/posts/generate", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" }
-  })
-    .then(res => res.json())
-    .then(data => {
-      if (data && data.success && data.post) {
-        showToast("✓ Fresh AI Google Post Generated & Scheduled!");
-        renderWeeklyPosts();
-      }
-    })
-    .catch(() => {
-      showToast("Failed to generate AI post.");
-    });
+async function generateFreshAIPost() {
+  try {
+    const res = await fetch('/api/gbp/posts/generate', { method: 'POST' });
+    const data = await res.json();
+    if (!res.ok) {
+      showToast(data.error || 'Could not generate a post draft.');
+      return;
+    }
+    await publishSpecificPost(data.post.day, data.post.title, data.post.text);
+  } catch (error) {
+    showToast('Could not generate a post draft: ' + error.message);
+  }
 }
 
 function runProfileAutoOptimizer() {
@@ -2154,7 +2112,7 @@ async function submitNewProjectFromModal() {
 
   const name = nameInput?.value?.trim();
   const locality = locInput?.value?.trim();
-  const region = regionInput?.value || "Ambernath";
+  const region = regionInput?.value || "";
 
   if (!name) {
     alert("Please enter the Project Name.");
@@ -2167,30 +2125,30 @@ async function submitNewProjectFromModal() {
     return;
   }
 
-  const configs = (configsInput?.value || "1 BHK, 2 BHK")
+  const configs = (configsInput?.value || "")
     .split(",")
     .map(c => c.trim())
     .filter(Boolean);
 
-  const amenities = (amenInput?.value || "Clubhouse, Gymnasium, Security")
+  const amenities = (amenInput?.value || "")
     .split(",")
     .map(a => a.trim())
     .filter(Boolean);
 
   const payload = {
     name,
-    developer: devInput?.value?.trim() || "Dashmesh Associated Developer",
+    developer: devInput?.value?.trim() || "",
     region,
     locality,
-    startingPrice: startPriceInput?.value?.trim() || "₹25 Lakhs",
-    priceRange: priceRangeInput?.value?.trim() || "₹25L - ₹55L",
-    rateSqFt: rateInput?.value?.trim() || "₹4,500/sq.ft",
+    startingPrice: startPriceInput?.value?.trim() || "",
+    priceRange: priceRangeInput?.value?.trim() || "",
+    rateSqFt: rateInput?.value?.trim() || "",
     configurations: configs,
-    carpetArea: carpetInput?.value?.trim() || "450 - 750 sq.ft",
-    status: statusInput?.value || "Ready to Move",
-    reraNumber: reraInput?.value?.trim() || "Applied / RERA Approved",
-    contactPhone: phoneInput?.value?.trim() || "+91 84210 77613",
-    highlights: highInput?.value?.trim() || "Prime location with high connectivity and fast appreciation",
+    carpetArea: carpetInput?.value?.trim() || "",
+    status: statusInput?.value || "",
+    reraNumber: reraInput?.value?.trim() || "",
+    contactPhone: phoneInput?.value?.trim() || "",
+    highlights: highInput?.value?.trim() || "",
     amenities
   };
 
@@ -2535,48 +2493,16 @@ function copyDirectGoogleReviewLink() {
 // =========================================================================
 
 async function triggerDailyGoogleBoost() {
-  const btn = document.querySelector("#google-dominance-banner button");
-  const origText = btn ? btn.innerHTML : "";
-  if (btn) {
-    btn.disabled = true;
-    btn.innerHTML = `<span>⏳</span><span>Publishing Daily Signals...</span>`;
-  }
-
-  showToastNotification("🚀 Publishing daily SEO post, geo-signals & syncing Google algorithms...");
-
   try {
-    const res = await fetch("/api/google/daily-boost", { method: "POST" });
-    const data = await res.json();
-    if (data.success) {
-      const postTitle = data.post ? data.post.title : "Daily High-Intent Local SEO Update";
-      showToastNotification(`👑 Google #1 Boost Active! Published: "${postTitle.slice(0, 35)}..."`);
-      
-      // Update telemetry badge if available
-      const bannerSub = document.querySelector("#google-dominance-banner p");
-      if (bannerSub) {
-        bannerSub.innerHTML = `<strong>Latest Daily Boost Executed:</strong> Published "${postTitle}" with Pale Gaon Geo-Tags (19.1881295, 73.1682152) & 238 MMR Projects. Rank Score: 98/100.`;
-      }
-
-      alert(
-        `👑 GOOGLE #1 RANK DAILY BOOST APPLIED SUCCESSFULLY!\n\n` +
-        `✅ Today's Google Post: "${postTitle}"\n` +
-        `✅ Pale Gaon Geo-Coordinates: 19.1881295, 73.1682152 Verified\n` +
-        `✅ MMR Catalog: 238+ Verified Real Estate Projects Synced\n` +
-        `✅ Reviews Redirection: 100% Direct Google Maps Review\n` +
-        `✅ Local 3-Pack Optimization Score: 98/100 (#1 Target)\n\n` +
-        `Signals logged to SQLite and Master Excel automatically.`
-      );
-    } else {
-      showToastNotification("⚠️ " + (data.message || "Boost standing by"));
+    const response = await fetch('/api/google/daily-boost', { method: 'POST' });
+    const data = await response.json();
+    if (!response.ok || !data.post) {
+      showToast(data.error || data.message || 'Could not generate a post draft.');
+      return;
     }
-  } catch (err) {
-    console.error("Daily boost error:", err);
-    showToastNotification("✓ Today's Google Signals logged to local telemetry.");
-  } finally {
-    if (btn) {
-      btn.disabled = false;
-      btn.innerHTML = origText;
-    }
+    await publishSpecificPost('AI Draft', data.post.title, data.post.summary);
+  } catch (error) {
+    showToast('Could not generate a post draft: ' + error.message);
   }
 }
 
@@ -2774,36 +2700,16 @@ document.addEventListener("DOMContentLoaded", function() {
 
 
 async function triggerAISelfChangeNow() {
-  if (typeof showToastNotification === 'function') {
-    showToastNotification("🤖 Sia AI is autonomously generating fresh SEO updates, signals & pinging Google...");
-  }
   try {
-    const res = await fetch("/api/ai/force-self-change", { method: "POST" });
-    const data = await res.json();
-    if (data.success) {
-      if (typeof showToastNotification === 'function') {
-        showToastNotification("✅ AI Self-Change executed autonomously!");
-      }
-      const ticker = document.getElementById("ai-today-pulse-ticker");
-      if (ticker && data.post) {
-        ticker.innerHTML = `Latest AI Self-Change: <em>"${data.post.title}"</em> &bull; Auto-Published & Pinged to Googlebot`;
-      }
-      const cnt = document.getElementById("ai-self-changes-count");
-      if (cnt && data.state && data.state.totalAISelfChanges) {
-        cnt.textContent = data.state.totalAISelfChanges;
-      }
-      alert(`🤖 AI AUTONOMOUS SELF-CHANGE EXECUTED SUCCESSFULLY!\n\n` +
-            `✅ Generated Title: "${data.post.title}"\n` +
-            `✅ AI Content: "${data.post.summary.slice(0, 110)}..."\n` +
-            `✅ Googlebot & Bingbot Sitemap: Automatically Pinged\n` +
-            `✅ Local 3-Pack Schema dateModified: Refreshed to Today\n` +
-            `✅ Master Database: Synced to SQLite & Excel!\n\n` +
-            `Zero human effort needed — the AI does this automatically on its own!`);
-    } else {
-      alert("AI Notice: " + (data.message || data.error));
+    const response = await fetch('/api/ai/force-self-change', { method: 'POST' });
+    const data = await response.json();
+    if (!response.ok || !data.post) {
+      showToast(data.error || data.message || 'Could not generate a post draft.');
+      return;
     }
-  } catch (err) {
-    alert("Connection error: " + err.message);
+    await publishSpecificPost('AI Draft', data.post.title, data.post.summary);
+  } catch (error) {
+    showToast('Could not generate a post draft: ' + error.message);
   }
 }
 

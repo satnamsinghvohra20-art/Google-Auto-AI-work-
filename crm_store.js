@@ -134,6 +134,16 @@ function persistMemory() {
   syncLeadsToCSV(conversationsCache);
 }
 
+function replaceConversations(conversations) {
+  if (!Array.isArray(conversations) || conversations.some(contact => !normalizePhone(contact?.phone))) {
+    throw new Error('Each restored lead must have a valid phone number.');
+  }
+  atomicSaveJSON(leadsFile, conversations);
+  conversationsCache = conversations;
+  syncLeadsToCSV(conversations);
+  return conversationsCache;
+}
+
 /**
  * Per-contact concurrency coordination lock
  * Prevents race conditions when multiple webhooks arrive for the same customer
@@ -587,5 +597,6 @@ module.exports = {
   getCRMTelemetry,
   setStorageDir,
   clearCache,
+  replaceConversations,
   atomicSaveJSON
 };

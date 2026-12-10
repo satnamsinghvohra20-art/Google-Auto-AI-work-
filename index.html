@@ -13,17 +13,15 @@
   try {
     const originalFetch = window.fetch;
     window.fetch = function(url, options = {}) {
-      options = options || {};
-      options.headers = options.headers || {};
-      const adminKey = sessionStorage.getItem('dashmesh_admin_token') || localStorage.getItem('dashmesh_admin_key') || '';
-      if (typeof options.headers.set === 'function') {
-        options.headers.set('X-Admin-Key', adminKey);
-      } else if (Array.isArray(options.headers)) {
-        options.headers.push(['X-Admin-Key', adminKey]);
-      } else {
-        options.headers['X-Admin-Key'] = adminKey;
+      const requestUrl = new URL(url instanceof Request ? url.url : url, window.location.href);
+      if (requestUrl.origin !== window.location.origin || !requestUrl.pathname.startsWith('/api/')) {
+        return originalFetch.call(this, url, options);
       }
-      return originalFetch.call(this, url, options);
+      const adminKey = sessionStorage.getItem('dashmesh_admin_token') || localStorage.getItem('dashmesh_admin_key');
+      if (!adminKey) return originalFetch.call(this, url, options);
+      const headers = new Headers(options?.headers ?? (url instanceof Request ? url.headers : undefined));
+      if (!headers.has('X-Admin-Key')) headers.set('X-Admin-Key', adminKey);
+      return originalFetch.call(this, url, { ...options, headers });
     };
   } catch(e) {
     console.warn('[Security] Could not initialize fetch interceptor:', e);
@@ -5384,11 +5382,11 @@ Dashmesh Properties is a premier real estate consultancy and property advisory f
 
           <!-- Live Review Submission / Test Box -->
           <div style="background: var(--color-surface-soft); border: 1px solid var(--color-border); border-radius: 14px; padding: 18px; margin-bottom: 20px;">
-            <h4 style="font-size: 13px; font-weight: 800; color: #ffffff; margin: 0 0 10px 0;">Test / Process an Incoming Customer Review:</h4>
+            <h4 style="font-size: 13px; font-weight: 800; color: #ffffff; margin: 0 0 10px 0;">Draft a reply to a customer review</h4>
             <div style="display: grid; grid-template-columns: 2fr 1fr; gap: 12px; margin-bottom: 12px;">
               <div>
                 <label style="font-size: 11px; font-weight: 700; color: var(--color-text-muted); display: block; margin-bottom: 4px;">Customer Name:</label>
-                <input type="text" id="new-review-name" class="input-styled" placeholder="Client Name (e.g. Gurpreet Singh)" value="" />
+                <input type="text" id="new-review-name" class="input-styled" placeholder="Review author" value="" />
               </div>
               <div>
                 <label style="font-size: 11px; font-weight: 700; color: var(--color-text-muted); display: block; margin-bottom: 4px;">Star Rating:</label>
@@ -5396,7 +5394,8 @@ Dashmesh Properties is a premier real estate consultancy and property advisory f
                   <option value="5" selected>★★★★★ (5 Stars - Positive)</option>
                   <option value="4">★★★★☆ (4 Stars - Good)</option>
                   <option value="3">★★★☆☆ (3 Stars - Neutral)</option>
-                  <option value="1">★☆☆☆☆ (1 Star - Shield Mode)</option>
+                  <option value="2">★★☆☆☆ (2 Stars)</option>
+                  <option value="1">★☆☆☆☆ (1 Star)</option>
                 </select>
               </div>
             </div>
@@ -5406,10 +5405,10 @@ Dashmesh Properties is a premier real estate consultancy and property advisory f
             </div>
             <div style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 10px;">
               <span style="font-size: 11px; color: var(--color-text-muted);">
-                📱 Automatically alerts owner at <strong>+91 84210 77613</strong> via WhatsApp when replied.
+                <output id="review-reply-draft" aria-live="polite" style="white-space: pre-wrap;"></output>
               </span>
               <button type="button" class="btn-solid-primary" onclick="submitNewReviewFromUI()">
-                <span>🤖 Process Review & Auto-Publish AI Reply</span>
+                <span>Generate reply draft</span>
               </button>
             </div>
           </div>
@@ -5723,6 +5722,7 @@ Dashmesh Properties is a premier real estate consultancy and property advisory f
           <div>
             <label style="font-size: 11px; font-weight: 700; color: #ffffff; display: block; margin-bottom: 3px;">Region *:</label>
             <select id="new-proj-region" class="input-styled">
+              <option value="">Select if known</option>
               <option value="Ambernath">Ambernath</option>
               <option value="Badlapur">Badlapur</option>
               <option value="Ulhasnagar">Ulhasnagar</option>
@@ -5772,7 +5772,7 @@ Dashmesh Properties is a premier real estate consultancy and property advisory f
         <div style="display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 10px;">
           <div>
             <label style="font-size: 11px; font-weight: 700; color: #ffffff; display: block; margin-bottom: 3px;">Configurations:</label>
-            <input type="text" id="new-proj-configs" class="input-styled" placeholder="e.g. 1 BHK, 2 BHK, 3 BHK" value="1 BHK, 2 BHK" />
+            <input type="text" id="new-proj-configs" class="input-styled" placeholder="e.g. 1 BHK, 2 BHK, 3 BHK" />
           </div>
           <div>
             <label style="font-size: 11px; font-weight: 700; color: #ffffff; display: block; margin-bottom: 3px;">Carpet Area Range:</label>
@@ -5781,6 +5781,7 @@ Dashmesh Properties is a premier real estate consultancy and property advisory f
           <div>
             <label style="font-size: 11px; font-weight: 700; color: #ffffff; display: block; margin-bottom: 3px;">Possession Status:</label>
             <select id="new-proj-status" class="input-styled">
+              <option value="">Select if known</option>
               <option value="Ready to Move">Ready to Move</option>
               <option value="Nearing Possession">Nearing Possession</option>
               <option value="Under Construction (2026)">Under Construction (2026)</option>
@@ -5797,7 +5798,7 @@ Dashmesh Properties is a premier real estate consultancy and property advisory f
           </div>
           <div>
             <label style="font-size: 11px; font-weight: 700; color: #ffffff; display: block; margin-bottom: 3px;">Contact Phone:</label>
-            <input type="text" id="new-proj-phone" class="input-styled" value="+91 84210 77613" />
+            <input type="text" id="new-proj-phone" class="input-styled" />
           </div>
         </div>
 

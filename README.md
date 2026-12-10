@@ -78,7 +78,7 @@ Dashmesh Properties AI is an enterprise-grade, zero-dependency Node.js platform 
 |---|---|---|
 | `GET` | `/api/leads` | CRM leads retrieval (protected by `ADMIN_SECRET_KEY`) |
 | `POST` | `/api/posts/publish` | Omnichannel publisher (Google Business, Facebook, Instagram, LinkedIn) |
-| `GET` | `/api/security/connections` | Read-only connection health probe |
+| `GET` | `/api/social/channels` | Social account configuration status |
 
 ---
 
@@ -155,131 +155,31 @@ node --test test/*.test.js
 
 ---
 
-## 🧪 Manual End-to-End Test Script
+## Local checks
 
-To manually test the complete workflow locally or in staging:
-
-### Step 1: Health Diagnostic Check
-```bash
-curl -s http://localhost:3000/api/whatsapp/health
-```
-**Expected Output:** JSON object indicating `status: "READY"` (or `"DEGRADED"` if tokens are missing), showing masked credentials and cache entries.
-
-### Step 2: Webhook Challenge Handshake (GET)
-```bash
-curl -i "http://localhost:3000/api/whatsapp/webhook?hub.mode=subscribe&hub.verify_token=DashmeshProperties2026&hub.challenge=TEST_CHALLENGE_123"
-```
-**Expected Output:** HTTP 200 with raw body `TEST_CHALLENGE_123`.
-
-### Step 3: Send Inbound Customer Message (POST)
-Send a test message simulating a new customer asking about rent agreement:
-```bash
-curl -X POST http://localhost:3000/api/whatsapp/webhook \
-  -H "Content-Type: application/json" \
-  -d '{
-    "object": "whatsapp_business_account",
-    "entry": [{
-      "changes": [{
-        "field": "messages",
-        "value": {
-          "messaging_product": "whatsapp",
-          "metadata": { "phone_number_id": "123456789" },
-          "contacts": [{ "profile": { "name": "Rahul" }, "wa_id": "919820099999" }],
-          "messages": [{
-            "from": "919820099999",
-            "id": "wamid_test_manual_01",
-            "timestamp": "1730000000",
-            "type": "text",
-            "text": { "body": "Rent agreement ka price aur process kya hai?" }
-          }]
-        }
-      }]
-    }]
-  }'
-```
-**Expected Output:** Immediate `{"status":"EVENT_RECEIVED"}`.
-
-### Step 4: Verify CRM Record and Outbound Answer
-Check that the customer profile and outbound reply were persisted in CRM:
-```bash
-curl -s http://localhost:3000/api/whatsapp/conversations \
-  -H "Authorization: Bearer your_strong_admin_secret_key_here"
-```
-**Expected Output:** Conversation shows the incoming message, the qualified intent `agreement`, and Sia's verified response stating the legal fee: `₹1,750 per side (₹3,500 total)`.
-
-### Step 5: Test Consecutive Message (Verify Rule 1 - No Repeated Greeting)
-Send a follow-up message from the same phone number:
-```bash
-curl -X POST http://localhost:3000/api/whatsapp/webhook \
-  -H "Content-Type: application/json" \
-  -d '{
-    "object": "whatsapp_business_account",
-    "entry": [{
-      "changes": [{
-        "field": "messages",
-        "value": {
-          "messaging_product": "whatsapp",
-          "metadata": { "phone_number_id": "123456789" },
-          "contacts": [{ "profile": { "name": "Rahul" }, "wa_id": "919820099999" }],
-          "messages": [{
-            "from": "919820099999",
-            "id": "wamid_test_manual_02",
-            "timestamp": "1730000010",
-            "type": "text",
-            "text": { "body": "Office kahan par hai?" }
-          }]
-        }
-      }]
-    }]
-  }'
-```
-**Expected Output:** Sia directly answers with the office address (`Shop No. 24, New Floora, Pale Gaon`) with **NO greeting or welcome brochure prepended**.
-
-### Step 6: Test Human Escalation & Bot Muting (Phase 5)
-Send a negotiation / escalation request:
-```bash
-curl -X POST http://localhost:3000/api/whatsapp/webhook \
-  -H "Content-Type: application/json" \
-  -d '{
-    "object": "whatsapp_business_account",
-    "entry": [{
-      "changes": [{
-        "field": "messages",
-        "value": {
-          "messaging_product": "whatsapp",
-          "metadata": { "phone_number_id": "123456789" },
-          "contacts": [{ "profile": { "name": "Rahul" }, "wa_id": "919820099999" }],
-          "messages": [{
-            "from": "919820099999",
-            "id": "wamid_test_manual_03",
-            "timestamp": "1730000020",
-            "type": "text",
-            "text": { "body": "Can I get a discount? Talk to owner please" }
-          }]
-        }
-      }]
-    }]
-  }'
-```
-**Expected Output:**
-1. Conversation is marked `human_pending: true`.
-2. Handoff notice sent confirming escalation to Satnam Sir (+91 84210 77613).
-3. The contact appears in `/api/whatsapp/handoff-queue`.
-4. Subsequent messages from this customer are muted (`reply: null`) so the bot does not conflict with human negotiation.
-5. Once resolved by calling `/api/whatsapp/resolve-handoff`, AI reception resumes.
+Run the automated suite with `npm test`. For a read-only service check, open
+`http://localhost:3000/api/health` on a running server. Use `DASHMESH_DATA_DIR`
+to point local testing at an isolated directory.
 
 ---
 
 ## 🚀 Production Deployment (Render)
 
-The project is configured for seamless deployment on Render:
-- **Build Command:** `npm install` (or no-op since zero external dependencies)
+Render runs the Node.js application. The Vercel configuration forwards requests to the Render service so both hostnames use the same backend.
+- **Build Command:** `npm ci`
 - **Start Command:** `node server.js`
 - **Environment Variables:** Set in Render Dashboard -> Environment:
   - `PORT`: `10000` (Render sets automatically)
   - `PUBLIC_URL`: `https://google-auto-ai-work.onrender.com`
   - `META_ACCESS_TOKEN`, `META_APP_SECRET`, `WHATSAPP_PHONE_NUMBER_ID`, `WHATSAPP_VERIFY_TOKEN`
   - `GEMINI_API_KEY`, `ADMIN_SECRET_KEY`
+
+Set new values for `ADMIN_SECRET_KEY` and `WHATSAPP_VERIFY_TOKEN` in Render and
+update Meta's webhook verification setting. Remove any previously configured
+`VERIFY_TOKEN` alias. Give `DASHMESH_DATA_DIR` a writable persistent volume
+path for durable customer records, and migrate existing records to that path.
+The file-backed CRM expects a single backend instance. Install Python and
+`openpyxl` where you need to regenerate the Excel export.
 
 Meta Webhook Callback URL:
 `https://google-auto-ai-work.onrender.com/api/whatsapp/webhook`

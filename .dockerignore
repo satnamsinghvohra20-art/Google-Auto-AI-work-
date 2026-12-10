@@ -7,3 +7,8 @@ scratch
 .DS_Store
 Thumbs.db
 backups
+.env
+.env.*
+*credential*.json
+*token*.json
+service_account*.json
