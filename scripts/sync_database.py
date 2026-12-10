@@ -195,6 +195,13 @@ def sync_agreements_to_sqlite(conn, agreements):
 
 def sync_leads_to_sqlite(conn, leads):
     c = conn.cursor()
+    valid_phones = [lead.get("phone") for lead in leads if lead.get("phone")]
+    if valid_phones:
+        placeholders = ",".join(["?"] * len(valid_phones))
+        c.execute(f"DELETE FROM leads_crm WHERE phone NOT IN ({placeholders})", valid_phones)
+    else:
+        c.execute("DELETE FROM leads_crm")
+
     for lead in leads:
         phone = lead.get("phone") or ""
         if not phone:
